@@ -557,7 +557,7 @@
   }
 
   /* Ennyi nap után figyelmeztetünk, hogy a törzsadatok régiek. */
-  var REF_OLD_DAYS = 7;
+  var REF_OLD_DAYS = 1;
 
   /* A kezdőlap tetején: kész-e az eszköz az offline használatra. */
   function refCard() {
