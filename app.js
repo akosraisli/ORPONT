@@ -462,6 +462,77 @@
     if (S.view === "form") renderForm(app); else renderHome(app);
   }
 
+  /*
+   * A címer fehér hátterét átlátszóvá teszi. Csak a kép szélétől összefüggő
+   * fehér tűnik el, a címeren belüli fehér (felirat, rajz) megmarad.
+   */
+  function removeWhiteBackground(dataUrl, done) {
+
+    const image = new Image();
+
+    image.onerror = function() { done(dataUrl); };
+
+    image.onload = function() {
+
+      // Nagy képet kicsinyítünk, a felületen úgyis kicsiben látszik.
+      const scale = Math.min(1, 400 / Math.max(image.width, image.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+      const width = canvas.width;
+      const height = canvas.height;
+      const picture = context.getImageData(0, 0, width, height);
+      const data = picture.data;
+      const queue = [];
+
+      function visit(x, y) {
+        if (x < 0 || y < 0 || x >= width || y >= height) return;
+        const i = (y * width + x) * 4;
+        if (data[i + 3] === 0) return;
+        if (data[i] < 232 || data[i + 1] < 232 || data[i + 2] < 232) return;
+        data[i + 3] = 0;
+        queue.push(x, y);
+      }
+
+      for (let x = 0; x < width; x++) { visit(x, 0); visit(x, height - 1); }
+      for (let y = 0; y < height; y++) { visit(0, y); visit(width - 1, y); }
+
+      while (queue.length) {
+        const y = queue.pop();
+        const x = queue.pop();
+        visit(x + 1, y);
+        visit(x - 1, y);
+        visit(x, y + 1);
+        visit(x, y - 1);
+      }
+
+      context.putImageData(picture, 0, 0);
+      done(canvas.toDataURL("image/png"));
+    };
+
+    image.src = dataUrl;
+  }
+
+  // A feldolgozott címert megjegyezzük, hogy ne számoljuk újra minden frissítésnél.
+  var crestSource = "", crestImage = "";
+
+  function showCrest(logo) {
+    var crest = $("#orgCrest");
+    if (!logo) { crestSource = ""; crest.removeAttribute("src"); return; }
+    if (logo === crestSource) { if (crestImage) crest.src = crestImage; return; }
+    crestSource = logo;
+    crestImage = "";
+    removeWhiteBackground(logo, function (result) {
+      if (logo !== crestSource) return;
+      crestImage = result;
+      crest.src = result;
+    });
+  }
+
   function renderNet() {
     var b = $("#netBadge");
     if (!b) return;
@@ -471,8 +542,7 @@
     var org = (S.ref && S.ref.organizationName) || "";
     $("#orgName").textContent = org;
     $("#orgCity").textContent = (S.ref && S.ref.defaultCity) || "";
-    var crest = $("#orgCrest"), logo = (S.ref && S.ref.logo) || "";
-    if (logo) crest.src = logo; else crest.removeAttribute("src");
+    showCrest((S.ref && S.ref.logo) || "");
   }
 
   function sortedServices() {
