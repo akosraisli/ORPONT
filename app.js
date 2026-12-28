@@ -21,6 +21,8 @@
     view: "home",
     draft: null,
     busy: false,
+    refState: "",         // "", "running" vagy "failed" – az automatikus frissítés állapota
+    loginAsked: false,    // a frissítéshez már egyszer feldobtuk a belépést
     saveTimer: null
   };
 
@@ -187,6 +189,8 @@
           go.disabled = false; finish(true);
         }, function (e) {
           go.disabled = false; errEl.textContent = e.message;
+          // Ha a szerver nem érhető el, a régi adatokkal is engedünk dolgozni.
+          if (e.network && refStale()) { S.refState = "failed"; render(); }
         });
       };
     });
@@ -223,6 +227,71 @@
         return false;
       });
     });
+  }
+
+  /* ------------------------------------------- automatikus frissítés */
+
+  /* Ennyi nap után a törzsadatok réginek számítanak. */
+  var REF_OLD_DAYS = 1;
+
+  function refAgeDays() {
+    return S.ref ? Math.floor((Date.now() - new Date(S.ref.fetchedAt).getTime()) / 86400000) : 0;
+  }
+
+  function refStale() {
+    return !!S.ref && refAgeDays() >= REF_OLD_DAYS;
+  }
+
+  /*
+   * Új szolgálat nem indítható törzsadatok nélkül, illetve régi adatokkal,
+   * amíg van internet és a frissítés még megoldható. Internet nélkül vagy
+   * sikertelen frissítés után a régi adatokkal is lehet dolgozni.
+   */
+  function refBlocked() {
+    if (!S.ref) return true;
+    return refStale() && navigator.onLine && S.refState !== "failed";
+  }
+
+  function autoRefresh() {
+    if (S.view !== "home" || S.busy || S.refState || !refStale() || !navigator.onLine) return;
+    if ($("#loginDlg").open) return;
+
+    if (!S.token) {
+      if (S.loginAsked) return;
+      S.loginAsked = true;
+      var login = askLogin();
+      var hint = $("#loginHint");
+      if (hint && !hint.textContent) hint.textContent = "A törzsadatok frissítéséhez lépj be.";
+      login.then(function (ok) { if (ok) render(); });
+      return;
+    }
+
+    S.refState = "running";
+    render();
+    api("bootstrap", { token: S.token }).then(function (data) {
+      S.ref = data;
+      return metaSet("ref", data).then(function () {
+        S.refState = "";
+        S.loginAsked = false;
+        toast("Törzsadatok frissítve.");
+      });
+    }).catch(function (e) {
+      if (e.session) {   // lejárt a belépés: újat kérünk
+        dropSession();
+        S.refState = "";
+        S.loginAsked = false;
+      } else {
+        S.refState = "failed";
+      }
+    }).then(function () {
+      if (S.view === "home") render();
+    });
+  }
+
+  /* Új alkalom a frissítésre: visszajött a net, vagy újra elővették az eszközt. */
+  function retryRefresh() {
+    if (S.refState === "failed") S.refState = "";
+    if (S.view === "home") render(); else renderNet();
   }
 
   /* ---------------------------------------------------------- piszkozat */
@@ -460,6 +529,7 @@
     renderNet();
     var app = $("#app");
     if (S.view === "form") renderForm(app); else renderHome(app);
+    setTimeout(autoRefresh, 0);
   }
 
   /*
@@ -556,9 +626,6 @@
     return l ? l.name : "";
   }
 
-  /* Ennyi nap után figyelmeztetünk, hogy a törzsadatok régiek. */
-  var REF_OLD_DAYS = 1;
-
   /* A kezdőlap tetején: kész-e az eszköz az offline használatra. */
   function refCard() {
     var online = navigator.onLine;
@@ -576,14 +643,24 @@
         noNet + button("Törzsadatok letöltése") + "</div>";
     }
 
-    var days = Math.floor((Date.now() - new Date(S.ref.fetchedAt).getTime()) / 86400000);
     var when = "Utolsó letöltés: " + fmtDateTime(S.ref.fetchedAt);
 
-    if (days >= REF_OLD_DAYS) {
-      return '<div class="ref-card old">' +
-        "<h2>A törzsadatok " + days + " naposak</h2>" +
-        "<p>Frissítsd őket, amíg van internet. " + esc(when) + "</p>" +
-        noNet + button("Törzsadatok frissítése") + "</div>";
+    if (S.refState === "running") {
+      return '<div class="ref-card old" role="status">' +
+        "<h2>Törzsadatok frissítése folyamatban…</h2>" +
+        "<p>" + (refStale() ? "Várj egy kicsit, utána indítható új szolgálat." : "Várj egy kicsit.") + "</p></div>";
+    }
+
+    if (refStale()) {
+      var text = !online
+        ? "Most nincs internet, a régi adatokkal is rögzíthetsz. Amint lesz net, frissülnek."
+        : (S.refState === "failed"
+          ? "A frissítés nem sikerült. A régi adatokkal is rögzíthetsz, később újra próbáljuk."
+          : "Új szolgálat a frissítés után indítható.");
+      return '<div class="ref-card old" role="alert">' +
+        "<h2>A törzsadatok " + refAgeDays() + " naposak</h2>" +
+        "<p>" + text + " " + esc(when) + "</p>" +
+        (online ? button(S.token ? "Törzsadatok frissítése" : "Belépés és frissítés") : "") + "</div>";
     }
 
     return '<div class="ref-card ready"><strong>Offline használatra kész.</strong> ' + esc(when) + "</div>";
@@ -627,7 +704,7 @@
 
     app.innerHTML = cfgWarn + refCard() + memberBanner +
       '<div class="panel">' +
-      '<button class="btn primary block" style="margin-top:0" data-act="new"' + (S.ref ? "" : " disabled") + '>' + icon("plus") + 'Új szolgálat</button>' +
+      '<button class="btn primary block" style="margin-top:0" data-act="new"' + (refBlocked() ? " disabled" : "") + '>' + icon("plus") + 'Új szolgálat</button>' +
       '<button class="btn primary block" data-act="sync"' + (S.busy ? " disabled" : "") + ">" +
       (S.busy ? "Szinkronizálás…" : icon("sync") + "Szinkronizálás" + (pending ? " (" + pending + ")" : "")) + "</button>" +
       closeHint +
@@ -872,6 +949,7 @@
     switch (act) {
       case "new":
         if (!S.ref) { toast("Először online töltsd le a törzsadatokat.", true); return; }
+        if (refBlocked()) { toast("Előbb frissülniük kell a törzsadatoknak.", true); render(); return; }
         S.draft = newDraft(); S.view = "form"; render(); window.scrollTo(0, 0); break;
       case "open": openService(el.dataset.id); break;
       case "del":
@@ -881,7 +959,14 @@
         }
         break;
       case "sync": syncAll(); break;
-      case "refresh": refreshRef(false).then(render); break;
+      case "refresh":
+        S.refState = "running"; render();
+        refreshRef(false).then(function (ok) {
+          // A megszakított belépés nem számít sikertelen frissítésnek.
+          S.refState = ok || !S.token ? "" : "failed";
+          render();
+        });
+        break;
       case "export": exportBackup(); break;
       case "logout": dropSession(); render(); toast("Kiléptél."); break;
       case "back":
@@ -1040,9 +1125,11 @@
       }
     });
 
-    var onNetChange = function () { if (S.view === "home") render(); else renderNet(); };
-    window.addEventListener("online", onNetChange);
-    window.addEventListener("offline", onNetChange);
+    window.addEventListener("online", function () { S.loginAsked = false; retryRefresh(); });
+    window.addEventListener("offline", retryRefresh);
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) retryRefresh(); });
+    // A napokig nyitva hagyott tableten is észrevesszük, ha elavult az adat.
+    setInterval(retryRefresh, 10 * 60 * 1000);
   }
 
   function init() {
